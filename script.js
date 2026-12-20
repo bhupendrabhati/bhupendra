@@ -55,11 +55,18 @@
   /* ============================================================
      2) JOURNEY ORBIT SYSTEM — company cards orbit "My Journey"
         Uses ONLY journey-orbit-container dimensions.
+        Uses accumulated angle so pause/resume never jumps.
      ============================================================ */
+  const journeyStage = $('#journeyStage');
   const journeyContainer = $('#journeyOrbitContainer');
   const journeyCards = $$('.journey-card', journeyContainer);
+  const journeyPreviewPanel = $('#journeyPreviewPanel');
 
   let journeySize = { w: 0, h: 0 };
+  let journeyAngle = -Math.PI / 2;
+  let lastJourneyTime = null;
+  let journeyPaused = false;
+
   function measureJourney(){
     if (!journeyContainer) return;
     const rect = journeyContainer.getBoundingClientRect();
@@ -67,7 +74,7 @@
     journeySize.h = rect.height;
   }
 
-  function placeJourneyOrbit(time){
+  function renderJourneyOrbit(){
     if (!journeyContainer) return;
     // On small screens the journey section switches to a CSS grid layout
     if (window.innerWidth < 600) return;
@@ -75,23 +82,32 @@
     const { w, h } = journeySize;
     const radius = Math.min(w, h) * 0.38;
     const count = journeyCards.length;
-    const baseAngle = -Math.PI / 2 + (reduceMotion ? 0 : time * 0.00015);
 
     journeyCards.forEach((c, i) => {
-      const angle = baseAngle + (i * (Math.PI * 2 / count));
+      const angle = journeyAngle + (i * (Math.PI * 2 / count));
       const dx = (radius * Math.cos(angle)).toFixed(2);
       const dy = (radius * Math.sin(angle)).toFixed(2);
       c.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
     });
   }
 
+  function placeJourneyOrbit(time){
+    if (lastJourneyTime !== null && journeyRunning.current && !journeyPaused && !reduceMotion){
+      const dt = Math.min(time - lastJourneyTime, 100);
+      journeyAngle += dt * 0.00015;
+    }
+    lastJourneyTime = time;
+    renderJourneyOrbit();
+  }
+
   const journeyRunning = { current: true };
   function journeyOrbitLoop(time){
-    if (journeyRunning.current) placeJourneyOrbit(time);
+    if (journeyRunning.current && !journeyPaused) placeJourneyOrbit(time);
+    else lastJourneyTime = time;
     requestAnimationFrame(journeyOrbitLoop);
   }
   measureJourney();
-  if (reduceMotion){ placeJourneyOrbit(0); }
+  if (reduceMotion){ renderJourneyOrbit(); }
   else requestAnimationFrame(journeyOrbitLoop);
 
   /* ---------- Pause orbit loops when off-screen ---------- */
@@ -114,13 +130,16 @@
       measureHero();
       measureJourney();
       placeHeroOrbit(performance.now());
-      placeJourneyOrbit(performance.now());
+      renderJourneyOrbit();
+      if (!isDesktopSplit()) closeJourneyPreview();
     }, 180);
   });
 
   /* ============================================================
-     3b) COMPANY DETAIL POPUP — hover a journey card to view the
-         full responsibilities in a centered modal card
+     3b) COMPANY DETAIL PREVIEW
+         - Desktop (>=1025px): slide wheel left, pause rotation,
+           show full details in right preview pane.
+         - Tablet/Mobile (<1025px): existing centered modal popup.
      ============================================================ */
   const companyModal = $('#companyModal');
   const cmLogo = $('.cm-logo', companyModal);
@@ -129,24 +148,43 @@
   const cmDuration = $('.cm-duration', companyModal);
   const cmList = $('.cm-list', companyModal);
 
-  function showCompanyModal(card){
-    if (!companyModal || !cmList) return;
+  const jpLogo = $('.jp-logo', journeyPreviewPanel);
+  const jpName = $('.jp-name', journeyPreviewPanel);
+  const jpRole = $('.jp-role', journeyPreviewPanel);
+  const jpDuration = $('.jp-duration', journeyPreviewPanel);
+  const jpList = $('.jp-list', journeyPreviewPanel);
+
+  const desktopSplitMQ = window.matchMedia('(min-width: 1025px)');
+  const isDesktopSplit = () => desktopSplitMQ.matches && !!journeyStage && !!journeyPreviewPanel;
+
+  let activeCard = null;
+  let closePreviewTimer = null;
+  let openGraceUntil = 0;
+  let hoveringOrbit = false;
+  let hoveringPanel = false;
+
+  function fillCompanyDetails(card, targets){
     const logo = card.querySelector('.jc-logo');
     const full = card.querySelector('.jc-full');
-    if (!full) return;
+    if (!full || !targets.list) return;
     const h4 = full.querySelector('h4');
     const role = full.querySelector('.jc-full-role');
     const duration = full.querySelector('.jc-full-duration');
-    if (h4) cmName.textContent = h4.textContent;
-    if (role) cmRole.textContent = role.textContent;
-    if (duration) cmDuration.textContent = duration.textContent;
-    if (logo) cmLogo.textContent = logo.textContent;
-    cmList.innerHTML = '';
+    if (h4 && targets.name) targets.name.textContent = h4.textContent;
+    if (role && targets.role) targets.role.textContent = role.textContent;
+    if (duration && targets.duration) targets.duration.textContent = duration.textContent;
+    if (logo && targets.logo) targets.logo.textContent = logo.textContent;
+    targets.list.innerHTML = '';
     full.querySelectorAll('li').forEach(li => {
       const item = document.createElement('li');
       item.textContent = li.textContent;
-      cmList.appendChild(item);
+      targets.list.appendChild(item);
     });
+  }
+
+  function showCompanyModal(card){
+    if (!companyModal || !cmList) return;
+    fillCompanyDetails(card, { logo: cmLogo, name: cmName, role: cmRole, duration: cmDuration, list: cmList });
     companyModal.classList.add('open');
     companyModal.setAttribute('aria-hidden', 'false');
   }
@@ -157,9 +195,96 @@
     companyModal.setAttribute('aria-hidden', 'true');
   }
 
+  function openJourneyPreview(card){
+    clearTimeout(closePreviewTimer);
+    const wasClosed = !journeyStage.classList.contains('is-preview-open');
+    const changed = activeCard !== card;
+    activeCard = card;
+
+    journeyCards.forEach(c => c.classList.toggle('is-active', c === card));
+    if (changed){
+      fillCompanyDetails(card, { logo: jpLogo, name: jpName, role: jpRole, duration: jpDuration, list: jpList });
+      journeyPreviewPanel.scrollTop = 0;
+      const head = journeyPreviewPanel.querySelector('.cm-head');
+      if (head && jpList){
+        head.classList.remove('jp-swap');
+        jpList.classList.remove('jp-swap');
+        void head.offsetWidth;
+        head.classList.add('jp-swap');
+        jpList.classList.add('jp-swap');
+      }
+    }
+    if (wasClosed){
+      openGraceUntil = performance.now() + 650;
+      journeyPaused = true;
+      journeyStage.classList.add('is-preview-open');
+      journeyPreviewPanel.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeJourneyPreview(){
+    clearTimeout(closePreviewTimer);
+    if (!journeyStage || !journeyPreviewPanel) return;
+    activeCard = null;
+    hoveringOrbit = false;
+    hoveringPanel = false;
+    journeyPaused = false;
+    lastJourneyTime = performance.now();
+    journeyStage.classList.remove('is-preview-open');
+    journeyPreviewPanel.setAttribute('aria-hidden', 'true');
+    journeyCards.forEach(c => c.classList.remove('is-active'));
+  }
+
+  function scheduleClosePreview(){
+    clearTimeout(closePreviewTimer);
+    const wait = Math.max(220, openGraceUntil - performance.now());
+    closePreviewTimer = setTimeout(() => {
+      if (!hoveringOrbit && !hoveringPanel){
+        closeJourneyPreview();
+      }
+    }, wait);
+  }
+
+  if (journeyContainer){
+    journeyContainer.addEventListener('mouseenter', () => {
+      hoveringOrbit = true;
+      clearTimeout(closePreviewTimer);
+    });
+    journeyContainer.addEventListener('mouseleave', () => {
+      hoveringOrbit = false;
+      if (isDesktopSplit() && journeyStage.classList.contains('is-preview-open')){
+        scheduleClosePreview();
+      }
+    });
+  }
+
+  if (journeyPreviewPanel){
+    journeyPreviewPanel.addEventListener('mouseenter', () => {
+      hoveringPanel = true;
+      clearTimeout(closePreviewTimer);
+    });
+    journeyPreviewPanel.addEventListener('mouseleave', () => {
+      hoveringPanel = false;
+      if (isDesktopSplit() && journeyStage.classList.contains('is-preview-open')){
+        scheduleClosePreview();
+      }
+    });
+  }
+
   journeyCards.forEach(card => {
-    card.addEventListener('mouseenter', () => showCompanyModal(card));
-    card.addEventListener('mouseleave', hideCompanyModal);
+    card.addEventListener('mouseenter', () => {
+      if (isDesktopSplit()){
+        hoveringOrbit = true;
+        openJourneyPreview(card);
+      } else {
+        showCompanyModal(card);
+      }
+    });
+    card.addEventListener('mouseleave', () => {
+      if (!isDesktopSplit()){
+        hideCompanyModal();
+      }
+    });
   });
 
   /* ============================================================
